@@ -4,22 +4,24 @@ export function waitForRead<T>(
   signal?: AbortSignal
 ): Promise<T> {
   if (!signal) return request;
-  let onAbort!: () => void;
-  const aborted = new Promise<never>((_, reject) => {
-    onAbort = () => reject(signal.reason);
+  return new Promise((resolve, reject) => {
+    const onAbort = () => reject(signal.reason);
     signal.addEventListener("abort", onAbort, { once: true });
-    if (signal.aborted) onAbort();
-  });
-  return Promise.race([request, aborted])
-    .then(
+    if (signal.aborted) {
+      signal.removeEventListener("abort", onAbort);
+      onAbort();
+    }
+    // Still observe the underlying read if a caller aborts before it settles.
+    void request.then(
       (value) => {
-        signal.throwIfAborted();
-        return value;
+        signal.removeEventListener("abort", onAbort);
+        if (signal.aborted) onAbort();
+        else resolve(value);
       },
       (error: unknown) => {
-        signal.throwIfAborted();
-        throw error;
+        signal.removeEventListener("abort", onAbort);
+        reject(signal.aborted ? signal.reason : error);
       }
-    )
-    .finally(() => signal.removeEventListener("abort", onAbort));
+    );
+  });
 }

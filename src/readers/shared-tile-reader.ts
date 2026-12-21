@@ -16,32 +16,38 @@ type PendingRead = {
 export function sharedTileReader(readTile: TileReader): TileReader {
   const pending = new Map<string, PendingRead>();
 
+  function startRead(
+    key: string,
+    z: number,
+    x: number,
+    y: number
+  ): PendingRead {
+    const controller = new AbortController();
+    const entry: PendingRead = { controller, listeners: new Set() };
+    pending.set(key, entry);
+
+    const finish = (result: ReadResult) => {
+      // A reader that ignored cancellation may finish after a replacement starts.
+      if (pending.get(key) === entry) pending.delete(key);
+      for (const listener of entry.listeners) listener(result);
+      entry.listeners.clear();
+    };
+    void Promise.resolve()
+      .then(() => {
+        controller.signal.throwIfAborted();
+        return readTile(z, x, y, controller.signal);
+      })
+      .then(
+        (value) => finish({ value }),
+        (error: unknown) => finish({ error })
+      );
+    return entry;
+  }
+
   return async (z, x, y, signal) => {
     signal?.throwIfAborted();
     const key = `${z}/${x}/${y}`;
-    let request = pending.get(key);
-    if (!request) {
-      const controller = new AbortController();
-      const entry: PendingRead = { controller, listeners: new Set() };
-      pending.set(key, entry);
-      const finish = (result: ReadResult) => {
-        if (pending.get(key) === entry) pending.delete(key);
-        for (const listener of entry.listeners) listener(result);
-        entry.listeners.clear();
-      };
-      void Promise.resolve()
-        .then(() => {
-          controller.signal.throwIfAborted();
-          return readTile(z, x, y, controller.signal);
-        })
-        .then(
-          (value) => finish({ value }),
-          (error: unknown) => finish({ error })
-        );
-      request = entry;
-    }
-
-    const entry = request;
+    const entry = pending.get(key) ?? startRead(key, z, x, y);
     return new Promise((resolve, reject) => {
       const listener: Listener = (result) => {
         signal?.removeEventListener("abort", onAbort);

@@ -79,29 +79,19 @@ export async function buildUnderzoomMvt(
   const children = iterateChildTilesForParent(z, x, y, sourceZoom);
   const childReads = new AbortController();
   const pending: Array<Promise<ChildMvtTile> | undefined> = [];
-  let head = 0;
-  let tail = 0;
-  let pendingCount = 0;
+  let nextToMerge = 0;
+  let nextToRead = 0;
   let failure: { error: unknown } | undefined;
-  let rejectWaiting: ((error: unknown) => void) | undefined;
-  function fail(error: unknown): void {
+
+  function stopReads(error: unknown): void {
     if (failure) return;
     failure = { error };
-    rejectWaiting?.(error);
     childReads.abort();
   }
-  function waitForChild(request: Promise<ChildMvtTile>): Promise<ChildMvtTile> {
-    return new Promise((resolve, reject) => {
-      if (failure) {
-        reject(failure.error);
-        return;
-      }
-      rejectWaiting = reject;
-      void request.then(resolve, reject);
-    });
-  }
-  const onAbort = () => fail(new DOMException("Aborted", "AbortError"));
+
+  const onAbort = () => stopReads(new DOMException("Aborted", "AbortError"));
   signal?.addEventListener("abort", onAbort, { once: true });
+
   async function readChild(child: TileCoord): Promise<ChildMvtTile> {
     throwIfAborted(signal);
     const raw = await readTile(child.z, child.x, child.y, childReads.signal);
@@ -118,24 +108,21 @@ export async function buildUnderzoomMvt(
     const next = children.next();
     if (next.done) return false;
     const request = readChild(next.value);
-    // A later request can fail before its turn in the ordered queue.
-    void request.catch(fail);
-    pending[tail] = request;
-    tail = (tail + 1) % maxConcurrentReads;
-    pendingCount++;
+    // A later read can fail while the merger waits on the first one.
+    void request.catch(stopReads);
+    pending[nextToRead % maxConcurrentReads] = request;
+    nextToRead++;
     return true;
   }
   try {
-    while (pendingCount < maxConcurrentReads && prefetch()) {
+    while (nextToRead < maxConcurrentReads && prefetch()) {
       // Fill the bounded prefetch window.
     }
-    while (pendingCount > 0) {
-      const request = pending[head]!;
-      pending[head] = undefined;
-      head = (head + 1) % maxConcurrentReads;
-      pendingCount--;
-      const child = await waitForChild(request);
-      rejectWaiting = undefined;
+    while (nextToMerge < nextToRead) {
+      const slot = nextToMerge % maxConcurrentReads;
+      const child = await waitForRead(pending[slot]!, childReads.signal);
+      pending[slot] = undefined;
+      nextToMerge++;
       throwIfAborted(signal);
       prefetch();
       merger.add(child);
@@ -143,10 +130,12 @@ export async function buildUnderzoomMvt(
     throwIfAborted(signal);
     return merger.finish();
   } catch (error) {
+    // The controller interrupts the wait, but callers receive the original failure.
+    const originalError =
+      failure && error === childReads.signal.reason ? failure.error : error;
     childReads.abort();
-    throw error;
+    throw originalError;
   } finally {
-    rejectWaiting = undefined;
     pending.length = 0;
     signal?.removeEventListener("abort", onAbort);
   }
