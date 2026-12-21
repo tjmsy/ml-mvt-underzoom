@@ -6,21 +6,12 @@ export function toArrayBuffer(data: ArrayBuffer | Uint8Array): ArrayBuffer {
   return copy.buffer;
 }
 
-/** Return an owned Uint8Array, copying when the source is a subarray/view. */
+/** Return a Uint8Array with its own buffer, independent of the source. */
 export function toOwnedUint8Array(
   data: ArrayBuffer | Uint8Array
 ): Uint8Array<ArrayBuffer> {
   if (data instanceof ArrayBuffer) {
-    return new Uint8Array(data);
+    return new Uint8Array(data.slice(0));
   }
-  if (
-    data.byteOffset === 0 &&
-    data.byteLength === data.buffer.byteLength &&
-    data.buffer instanceof ArrayBuffer
-  ) {
-    return data as Uint8Array<ArrayBuffer>;
-  }
-  const copy = new Uint8Array(data.byteLength);
-  copy.set(data);
-  return copy;
+  return new Uint8Array(data);
 }

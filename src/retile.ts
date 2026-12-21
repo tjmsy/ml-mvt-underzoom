@@ -1,7 +1,11 @@
 ﻿import { toOwnedUint8Array } from "./buffer.js";
 import { DEFAULT_MVT_BUFFER, DEFAULT_MVT_EXTENT } from "./mvt-constants.js";
 import { mergeChildMvtTiles } from "./merge-child-mvt.js";
-import { childTilesForParent } from "./tile-math.js";
+import {
+  childTilesForParent,
+  validateTileCoord,
+  validateZoom,
+} from "./tile-math.js";
 import type { BuildUnderzoomMvtOptions } from "./types.js";
 
 function throwIfAborted(signal?: AbortSignal): void {
@@ -33,6 +37,8 @@ export async function buildUnderzoomMvt(
   } = options;
 
   throwIfAborted(signal);
+  validateTileCoord({ z, x, y });
+  validateZoom(sourceZoom);
 
   if (z > sourceZoom) {
     throw new Error(

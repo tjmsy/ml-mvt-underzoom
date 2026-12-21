@@ -11,14 +11,16 @@ export type MaplibreWithProtocol = {
   ) => void;
 };
 
-const registeredProtocols = new Set<string>();
+let registeredProtocols = new WeakMap<MaplibreWithProtocol, Set<string>>();
 
 function parseProtocolUrl(
   protocol: string,
   url: string
 ): { z: number; x: number; y: number } {
-  const re = new RegExp(`^${protocol}:\\/\\/(\\d+)\\/(\\d+)\\/(\\d+)`);
-  const match = re.exec(url);
+  const prefix = `${protocol}://`;
+  const match = url.startsWith(prefix)
+    ? /^(\d+)\/(\d+)\/(\d+)(?:[?#].*)?$/.exec(url.slice(prefix.length))
+    : null;
   if (!match) {
     throw new Error(`invalid ${protocol} url: ${url}`);
   }
@@ -40,7 +42,15 @@ export function registerMvtUnderzoomProtocol(
   options: RegisterMvtUnderzoomProtocolOptions
 ): string {
   const protocol = options.protocol ?? "mvt-underzoom";
-  if (!registeredProtocols.has(protocol)) {
+  if (!/^[a-z][a-z0-9+.-]*$/i.test(protocol)) {
+    throw new Error(`Invalid protocol scheme: ${protocol}`);
+  }
+  let protocols = registeredProtocols.get(maplibregl);
+  if (!protocols) {
+    protocols = new Set();
+    registeredProtocols.set(maplibregl, protocols);
+  }
+  if (!protocols.has(protocol)) {
     maplibregl.addProtocol(protocol, async (params, abortController) => {
       if (abortController?.signal.aborted) {
         throw new DOMException("Aborted", "AbortError");
@@ -61,23 +71,17 @@ export function registerMvtUnderzoomProtocol(
         signal: abortController?.signal,
         onTileError: options.onTileError,
       });
-      const bytes =
-        data.byteOffset === 0 && data.byteLength === data.buffer.byteLength
-          ? data.buffer
-          : data.buffer.slice(
-              data.byteOffset,
-              data.byteOffset + data.byteLength
-            );
-      return { data: bytes };
+      // buildUnderzoomMvt returns owned bytes, which MapLibre may transfer.
+      return { data: data.buffer };
     });
-    registeredProtocols.add(protocol);
+    protocols.add(protocol);
   }
   return protocol;
 }
 
 /** Test helper: clear protocol registration guard. */
 export function resetMvtUnderzoomProtocolForTests(): void {
-  registeredProtocols.clear();
+  registeredProtocols = new WeakMap();
 }
 
 export function mvtUnderzoomTilesUrl(protocol = "mvt-underzoom"): string {

@@ -1,0 +1,43 @@
+import { describe, expect, it, vi } from "vitest";
+import { xyzTileReader, pmtilesTileReader } from "../src/readers/index.js";
+
+describe("tile readers", () => {
+  it("expands URL templates and returns bytes", async () => {
+    const fetch = vi
+      .fn<typeof globalThis.fetch>()
+      .mockResolvedValue(new Response(new Uint8Array([1, 2])));
+    const read = xyzTileReader({
+      urlTemplate: "https://example.test/{z}/{x}/{y}?x={x}",
+      fetch,
+    });
+    expect(new Uint8Array((await read(3, 4, 5)) as ArrayBuffer)).toEqual(
+      new Uint8Array([1, 2])
+    );
+    expect(fetch).toHaveBeenCalledWith("https://example.test/3/4/5?x=4");
+  });
+
+  it("distinguishes missing tiles from server failures", async () => {
+    const fetch = vi
+      .fn<typeof globalThis.fetch>()
+      .mockResolvedValueOnce(new Response(null, { status: 404 }))
+      .mockResolvedValueOnce(new Response(null, { status: 204 }))
+      .mockResolvedValueOnce(new Response(null, { status: 503 }));
+    const read = xyzTileReader({
+      urlTemplate: "https://example.test/{z}/{x}/{y}",
+      fetch,
+    });
+    await expect(read(1, 0, 0)).resolves.toBeNull();
+    await expect(read(1, 0, 0)).resolves.toBeNull();
+    await expect(read(1, 0, 0)).rejects.toThrow("503");
+  });
+
+  it("copies PMTiles subarrays without including surrounding bytes", async () => {
+    const bytes = new Uint8Array([9, 1, 2, 9]);
+    const read = pmtilesTileReader({
+      getZxy: async () => ({ data: bytes.subarray(1, 3) }),
+    });
+    expect(new Uint8Array((await read(1, 0, 0)) as ArrayBuffer)).toEqual(
+      new Uint8Array([1, 2])
+    );
+  });
+});

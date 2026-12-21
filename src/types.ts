@@ -34,7 +34,7 @@ export type BuildUnderzoomMvtOptions = {
   dissolveSeams?: boolean;
   /** Layers to dissolve at internal seams (e.g. ["BldA"]). Required when dissolveSeams is true. */
   dissolveSeamsLayers?: string[];
-  /** Abort in-flight tile reads and merge when aborted. */
+  /** Stop processing when aborted. The reader itself is not passed the signal. */
   signal?: AbortSignal;
   /** Called when a child MVT tile fails to parse during merge. */
   onTileError?: (error: unknown, coord: TileCoord) => void;

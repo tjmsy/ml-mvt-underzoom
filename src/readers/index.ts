@@ -20,7 +20,10 @@ export function xyzTileReader(options: XyzTileReaderOptions): TileReader {
       .replaceAll("{x}", String(x))
       .replaceAll("{y}", String(y));
     const response = await fetchFn(url);
-    if (!response.ok) return null;
+    if (response.status === 404 || response.status === 204) return null;
+    if (!response.ok) {
+      throw new Error(`Tile request failed (${response.status}): ${url}`);
+    }
     return toArrayBuffer(await response.arrayBuffer());
   };
 }
@@ -38,15 +41,31 @@ export function pmtilesTileReader(archive: PmtilesArchive): TileReader {
  * Wrap a TileReader with a per-instance in-memory cache keyed by `z/x/y`.
  * Useful when adjacent parent tiles share child source tiles during pan.
  */
-export function cachedTileReader(readTile: TileReader): TileReader {
+export function cachedTileReader(
+  readTile: TileReader,
+  maxEntries = 256
+): TileReader {
+  if (!Number.isSafeInteger(maxEntries) || maxEntries < 1) {
+    throw new RangeError("maxEntries must be a positive safe integer");
+  }
   const cache = new Map<string, ReturnType<TileReader>>();
 
   return (z, x, y) => {
     const key = `${z}/${x}/${y}`;
     let pending = cache.get(key);
-    if (!pending) {
-      pending = readTile(z, x, y);
+    if (pending) {
+      cache.delete(key);
       cache.set(key, pending);
+      return pending;
+    }
+    pending = readTile(z, x, y).catch((error: unknown) => {
+      if (cache.get(key) === pending) cache.delete(key);
+      throw error;
+    });
+    cache.set(key, pending);
+    if (cache.size > maxEntries) {
+      const oldest = cache.keys().next().value;
+      if (oldest !== undefined) cache.delete(oldest);
     }
     return pending;
   };

@@ -1,5 +1,5 @@
 import polygonClipping from "polygon-clipping";
-import type { MultiPolygon, Polygon } from "polygon-clipping";
+import type { MultiPolygon } from "polygon-clipping";
 import { normalizeRing, type TilePoint } from "./tile-clip.js";
 
 export type InternalSeams = {
@@ -26,6 +26,7 @@ export function internalSeamLines(
 }
 
 export type PolygonFeatureLike = {
+  id?: number;
   geometry: TilePoint[][];
   properties: Record<string, unknown>;
   /** Child quadrant X in parent tile (0 .. scale-1). */
@@ -41,10 +42,33 @@ type Bbox = {
   maxY: number;
 };
 
-function ringsToPolygon(rings: TilePoint[][]): Polygon {
-  return rings.map((ring) =>
-    normalizeRing(ring).map((p): [number, number] => [p.x, p.y])
-  );
+function signedArea(ring: TilePoint[]): number {
+  let area = 0;
+  for (let i = 0; i < ring.length; i++) {
+    const a = ring[i];
+    const b = ring[(i + 1) % ring.length];
+    area += a.x * b.y - b.x * a.y;
+  }
+  return area;
+}
+
+/** MVT stores exterior rings and their holes consecutively. */
+function ringsToMultiPolygon(rings: TilePoint[][]): MultiPolygon {
+  const polygons: MultiPolygon = [];
+  let exteriorSign = 0;
+  for (const input of rings) {
+    const ring = normalizeRing(input);
+    const sign = Math.sign(signedArea(ring));
+    if (!sign || ring.length < 3) continue;
+    if (!exteriorSign) exteriorSign = sign;
+    const coordinates = ring.map((p): [number, number] => [p.x, p.y]);
+    if (sign === exteriorSign || polygons.length === 0) {
+      polygons.push([coordinates]);
+    } else {
+      polygons[polygons.length - 1].push(coordinates);
+    }
+  }
+  return polygons;
 }
 
 function multiPolygonToFeatures(
@@ -85,8 +109,7 @@ function polygonBbox(geometry: TilePoint[][]): Bbox {
 
 function propKey(properties: Record<string, unknown>): string {
   const keys = Object.keys(properties).sort();
-  if (keys.length === 0) return "";
-  return keys.map((k) => `${k}\0${String(properties[k])}`).join("\0");
+  return JSON.stringify(keys.map((key) => [key, properties[key]]));
 }
 
 function spansOverlap(
@@ -169,37 +192,31 @@ function ringsOverlapOnHorizontalSeam(
 }
 
 class UnionFind {
-  parent: number[];
+  private parent: number[];
+  private size: number[];
 
   constructor(size: number) {
     this.parent = Array.from({ length: size }, (_, i) => i);
+    this.size = Array(size).fill(1);
   }
 
   find(i: number): number {
-    if (this.parent[i] !== i) {
-      this.parent[i] = this.find(this.parent[i]);
+    while (this.parent[i] !== i) {
+      this.parent[i] = this.parent[this.parent[i]];
+      i = this.parent[i];
     }
-    return this.parent[i];
+    return i;
   }
 
   union(i: number, j: number): void {
     const rootI = this.find(i);
     const rootJ = this.find(j);
-    if (rootI !== rootJ) this.parent[rootI] = rootJ;
+    if (rootI === rootJ) return;
+    const [larger, smaller] =
+      this.size[rootI] >= this.size[rootJ] ? [rootI, rootJ] : [rootJ, rootI];
+    this.parent[smaller] = larger;
+    this.size[larger] += this.size[smaller];
   }
-}
-
-function hasSeamCandidates(bboxes: Bbox[], seams: InternalSeams): boolean {
-  for (let i = 0; i < bboxes.length; i++) {
-    const b = bboxes[i];
-    for (const seamX of seams.x) {
-      if (b.maxX === seamX || b.minX === seamX) return true;
-    }
-    for (const seamY of seams.y) {
-      if (b.maxY === seamY || b.minY === seamY) return true;
-    }
-  }
-  return false;
 }
 
 function pushBucket(
@@ -223,84 +240,48 @@ export function dissolvePolygonsAtSeams(
 ): PolygonFeatureLike[] {
   if (features.length <= 1 || scale <= 1) return features;
 
-  const seams = internalSeamLines(scale, extent);
-  if (seams.x.length === 0 && seams.y.length === 0) return features;
-
   const bboxes = features.map((feature) => polygonBbox(feature.geometry));
-  if (!hasSeamCandidates(bboxes, seams)) return features;
-
+  const keys = features.map((feature) => propKey(feature.properties));
   const uf = new UnionFind(features.length);
   const cell = extent / scale;
+  let hasOverlap = false;
 
-  for (let k = 1; k < scale; k++) {
-    const seamX = k * cell;
-    const leftBuckets = new Map<string, number[]>();
-    const rightBuckets = new Map<string, number[]>();
-
+  for (const axis of ["x", "y"] as const) {
+    const before = new Map<string, number[]>();
+    const after = new Map<string, number[]>();
     for (let i = 0; i < features.length; i++) {
-      const b = bboxes[i];
-      const key = propKey(features[i].properties);
-      if (features[i].relX === k - 1 && b.maxX === seamX) {
-        pushBucket(leftBuckets, key, i);
+      const position = axis === "x" ? features[i].relX : features[i].relY;
+      const min = axis === "x" ? bboxes[i].minX : bboxes[i].minY;
+      const max = axis === "x" ? bboxes[i].maxX : bboxes[i].maxY;
+      if (position > 0 && min === position * cell) {
+        pushBucket(after, JSON.stringify([position, keys[i]]), i);
       }
-      if (features[i].relX === k && b.minX === seamX) {
-        pushBucket(rightBuckets, key, i);
+      if (position < scale - 1 && max === (position + 1) * cell) {
+        pushBucket(before, JSON.stringify([position + 1, keys[i]]), i);
       }
     }
-
-    for (const [key, leftIdxs] of leftBuckets) {
-      const rightIdxs = rightBuckets.get(key);
-      if (!rightIdxs) continue;
-      for (const li of leftIdxs) {
-        for (const ri of rightIdxs) {
-          if (
-            ringsOverlapOnVerticalSeam(
-              features[li].geometry,
-              features[ri].geometry,
-              seamX
-            )
-          ) {
-            uf.union(li, ri);
+    for (const [key, left] of before) {
+      const right = after.get(key);
+      if (!right) continue;
+      const position =
+        axis === "x" ? features[left[0]].relX : features[left[0]].relY;
+      const seam = (position + 1) * cell;
+      const overlaps =
+        axis === "x"
+          ? ringsOverlapOnVerticalSeam
+          : ringsOverlapOnHorizontalSeam;
+      for (const a of left) {
+        for (const b of right) {
+          if (overlaps(features[a].geometry, features[b].geometry, seam)) {
+            uf.union(a, b);
+            hasOverlap = true;
           }
         }
       }
     }
   }
 
-  for (let k = 1; k < scale; k++) {
-    const seamY = k * cell;
-    const topBuckets = new Map<string, number[]>();
-    const bottomBuckets = new Map<string, number[]>();
-
-    for (let i = 0; i < features.length; i++) {
-      const b = bboxes[i];
-      const key = propKey(features[i].properties);
-      if (features[i].relY === k - 1 && b.maxY === seamY) {
-        pushBucket(topBuckets, key, i);
-      }
-      if (features[i].relY === k && b.minY === seamY) {
-        pushBucket(bottomBuckets, key, i);
-      }
-    }
-
-    for (const [key, topIdxs] of topBuckets) {
-      const bottomIdxs = bottomBuckets.get(key);
-      if (!bottomIdxs) continue;
-      for (const ti of topIdxs) {
-        for (const bi of bottomIdxs) {
-          if (
-            ringsOverlapOnHorizontalSeam(
-              features[ti].geometry,
-              features[bi].geometry,
-              seamY
-            )
-          ) {
-            uf.union(ti, bi);
-          }
-        }
-      }
-    }
-  }
+  if (!hasOverlap) return features;
 
   const groups = new Map<number, number[]>();
   for (let i = 0; i < features.length; i++) {
@@ -320,13 +301,13 @@ export function dissolvePolygonsAtSeams(
       continue;
     }
 
-    let merged: MultiPolygon = [ringsToPolygon(features[indices[0]].geometry)];
+    let merged = ringsToMultiPolygon(features[indices[0]].geometry);
     const relX = features[indices[0]].relX;
     const relY = features[indices[0]].relY;
     for (let k = 1; k < indices.length; k++) {
       merged = polygonClipping.union(
         merged,
-        ringsToPolygon(features[indices[k]].geometry)
+        ringsToMultiPolygon(features[indices[k]].geometry)
       );
     }
     out.push(
@@ -335,7 +316,7 @@ export function dissolvePolygonsAtSeams(
         features[indices[0]].properties,
         relX,
         relY
-      )
+      ).map((feature) => ({ ...feature, id: features[indices[0]].id }))
     );
   }
 

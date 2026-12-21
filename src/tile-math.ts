@@ -1,5 +1,20 @@
 import type { Bbox, TileCoord } from "./types.js";
 
+/** Validate XYZ coordinates before allocating or requesting tiles. */
+export function validateTileCoord({ z, x, y }: TileCoord): void {
+  validateZoom(z);
+  const size = 2 ** z;
+  if (![x, y].every((v) => Number.isSafeInteger(v) && v >= 0 && v < size)) {
+    throw new RangeError(`Invalid tile coordinate: ${z}/${x}/${y}`);
+  }
+}
+
+export function validateZoom(z: number): void {
+  if (!Number.isInteger(z) || z < 0 || z > 52) {
+    throw new RangeError(`Zoom must be an integer between 0 and 52: ${z}`);
+  }
+}
+
 function tileYToLat(yFraction: number): number {
   const n = Math.PI - 2 * Math.PI * yFraction;
   return (180 / Math.PI) * Math.atan(0.5 * (Math.exp(n) - Math.exp(-n)));
@@ -22,11 +37,16 @@ export function childTilesForParent(
   parentY: number,
   childZ: number
 ): TileCoord[] {
+  validateTileCoord({ z: parentZ, x: parentX, y: parentY });
+  validateZoom(childZ);
   if (childZ < parentZ) {
     throw new Error(`childZ (${childZ}) must be >= parentZ (${parentZ})`);
   }
   const delta = childZ - parentZ;
   const scale = 2 ** delta;
+  if (scale * scale > 0xffffffff) {
+    throw new RangeError("Too many child tiles for a JavaScript array");
+  }
   const minX = parentX * scale;
   const minY = parentY * scale;
   const tiles: TileCoord[] = [];

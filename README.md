@@ -123,6 +123,14 @@ const fromXyz = xyzTileReader({
 
 Both return a `TileReader`: `(z, x, y) => Promise<ArrayBuffer | null>`.
 
+The XYZ reader treats HTTP 404 and 204 as missing tiles. Other unsuccessful
+responses reject so that transient server errors can be retried.
+
+Wrap a reader with `cachedTileReader(readTile, maxEntries)` to reuse requests
+and results. The default capacity is 256 entries. The cache evicts the least
+recently used entry when full and removes rejected requests so they can be
+retried. Pending requests also count toward the capacity.
+
 ### MapLibre protocol
 
 ```ts
@@ -180,6 +188,11 @@ registerMvtUnderzoomProtocol(maplibregl, {
 ```
 
 `dissolveSeams` defaults to `false` — enable only for layers that need it, since union work runs on the main thread. Line-only sources (roads) do not need this.
+
+Merged polygons retain the feature ID of the first contributing polygon.
+At the source zoom, tiles are returned unchanged, including all source layers.
+An abort signal stops processing when a read completes. Custom readers can
+implement their own request cancellation if needed.
 
 ## License
 

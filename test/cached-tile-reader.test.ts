@@ -12,4 +12,23 @@ describe("cachedTileReader", () => {
     expect(readTile).toHaveBeenCalledTimes(1);
     expect(a).toBe(b);
   });
+
+  it("retries failed reads and evicts the least recently used entry", async () => {
+    const readTile = vi
+      .fn<TileReader>()
+      .mockRejectedValueOnce(new Error("temporary"))
+      .mockResolvedValue(new Uint8Array([1]));
+    const cached = cachedTileReader(readTile, 2);
+    await expect(cached(1, 0, 0)).rejects.toThrow("temporary");
+    await cached(1, 0, 0);
+    await cached(1, 1, 0);
+    await cached(1, 0, 0);
+    await cached(1, 0, 1);
+    await cached(1, 1, 0);
+    expect(readTile).toHaveBeenCalledTimes(5);
+  });
+
+  it("rejects invalid cache sizes", () => {
+    expect(() => cachedTileReader(async () => null, 0)).toThrow(RangeError);
+  });
 });

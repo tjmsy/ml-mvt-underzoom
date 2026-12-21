@@ -19,6 +19,53 @@ function horizontalLineTile(layerName: string): Uint8Array<ArrayBuffer> {
 }
 
 describe("buildUnderzoomMvt", () => {
+  it("returns independent bytes for pass-through tiles", async () => {
+    const source = new Uint8Array([1, 2, 3]);
+    const result = await buildUnderzoomMvt({
+      z: 2,
+      x: 0,
+      y: 0,
+      sourceZoom: 2,
+      readTile: async () => source,
+    });
+    structuredClone(result.buffer, { transfer: [result.buffer] });
+    expect(source).toEqual(new Uint8Array([1, 2, 3]));
+  });
+
+  it("rejects invalid coordinates before reading tiles", async () => {
+    let reads = 0;
+    await expect(
+      buildUnderzoomMvt({
+        z: 2,
+        x: 4,
+        y: 0,
+        sourceZoom: 3,
+        readTile: async () => {
+          reads++;
+          return null;
+        },
+      })
+    ).rejects.toThrow(RangeError);
+    expect(reads).toBe(0);
+  });
+
+  it("observes cancellation after a read completes", async () => {
+    const controller = new AbortController();
+    await expect(
+      buildUnderzoomMvt({
+        z: 2,
+        x: 0,
+        y: 0,
+        sourceZoom: 2,
+        signal: controller.signal,
+        readTile: async () => {
+          controller.abort();
+          return new Uint8Array([1]);
+        },
+      })
+    ).rejects.toMatchObject({ name: "AbortError" });
+  });
+
   it("passes through when display zoom equals source zoom", async () => {
     const z = 16;
     const x = 58246;

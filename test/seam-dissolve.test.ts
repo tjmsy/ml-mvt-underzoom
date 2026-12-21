@@ -20,6 +20,49 @@ describe("internalSeamLines", () => {
 });
 
 describe("dissolvePolygonsAtSeams", () => {
+  it("preserves separate exterior rings when dissolving a multipolygon", () => {
+    const left = {
+      geometry: [
+        [
+          { x: 1800, y: 900 },
+          { x: 2048, y: 900 },
+          { x: 2048, y: 1100 },
+          { x: 1800, y: 1100 },
+        ],
+        [
+          { x: 100, y: 100 },
+          { x: 200, y: 100 },
+          { x: 200, y: 200 },
+          { x: 100, y: 200 },
+        ],
+      ],
+      properties: { name: "building" },
+      relX: 0,
+      relY: 0,
+    };
+    const right = {
+      geometry: [
+        [
+          { x: 2048, y: 900 },
+          { x: 2300, y: 900 },
+          { x: 2300, y: 1100 },
+          { x: 2048, y: 1100 },
+        ],
+      ],
+      properties: { name: "building" },
+      relX: 1,
+      relY: 0,
+    };
+    const result = dissolvePolygonsAtSeams([left, right], 2, 4096);
+    expect(result).toHaveLength(2);
+    expect(
+      result.some((feature) => feature.geometry[0].some((p) => p.x === 100))
+    ).toBe(true);
+    expect(
+      result.some((feature) => feature.geometry[0].some((p) => p.x === 2300))
+    ).toBe(true);
+  });
+
   it("preserves properties from vt-pbf fixture tiles for dissolve matching", () => {
     const tile = polygonTileMvt(
       "bld",
