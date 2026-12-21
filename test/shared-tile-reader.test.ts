@@ -63,3 +63,39 @@ it("retries a failed read and ignores a pre-aborted request", async () => {
   await expect(read(1, 0, 0)).rejects.toThrow("network failure");
   await expect(read(1, 0, 0)).resolves.toBeNull();
 });
+
+it("keeps the replacement read registered when an aborted read settles late", async () => {
+  let finishOld!: (bytes: null) => void;
+  let finishReplacement!: (bytes: Uint8Array) => void;
+  const upstream = vi
+    .fn<TileReader>()
+    .mockImplementationOnce(
+      () =>
+        new Promise<null>((resolve) => {
+          finishOld = resolve;
+        })
+    )
+    .mockImplementationOnce(
+      () =>
+        new Promise<Uint8Array>((resolve) => {
+          finishReplacement = resolve;
+        })
+    );
+  const read = sharedTileReader(upstream);
+  const caller = new AbortController();
+  const old = read(1, 0, 0, caller.signal);
+  await Promise.resolve();
+  caller.abort();
+  await expect(old).rejects.toMatchObject({ name: "AbortError" });
+  const replacement = read(1, 0, 0);
+  finishOld(null);
+  await new Promise<void>((resolve) => setTimeout(resolve, 0));
+  const joined = read(1, 0, 0);
+  const bytes = Uint8Array.of(1);
+  finishReplacement(bytes);
+  await expect(Promise.all([replacement, joined])).resolves.toEqual([
+    bytes,
+    bytes,
+  ]);
+  expect(upstream).toHaveBeenCalledTimes(2);
+});

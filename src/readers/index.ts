@@ -4,6 +4,7 @@ import type {
   TileReader,
   XyzTileReaderOptions,
 } from "../types.js";
+import { waitForRead } from "../wait-for-read.js";
 
 export { sharedTileReader } from "./shared-tile-reader.js";
 
@@ -17,25 +18,31 @@ export function xyzTileReader(options: XyzTileReaderOptions): TileReader {
   }
 
   return async (z, x, y, signal) => {
+    signal?.throwIfAborted();
     const url = options.urlTemplate
       .replaceAll("{z}", String(z))
       .replaceAll("{x}", String(x))
       .replaceAll("{y}", String(y));
     const response = await (signal ? fetchFn(url, { signal }) : fetchFn(url));
+    signal?.throwIfAborted();
     if (response.status === 404 || response.status === 204) return null;
     if (!response.ok) {
       throw new Error(`Tile request failed (${response.status}): ${url}`);
     }
-    return toArrayBuffer(await response.arrayBuffer());
+    const data = await response.arrayBuffer();
+    signal?.throwIfAborted();
+    return data;
   };
 }
 
 /** Build a TileReader from a PMTiles archive (`getZxy`). */
 export function pmtilesTileReader(archive: PmtilesArchive): TileReader {
   return async (z, x, y, signal) => {
+    signal?.throwIfAborted();
     const response = await (signal
       ? archive.getZxy(z, x, y, signal)
       : archive.getZxy(z, x, y));
+    signal?.throwIfAborted();
     if (!response?.data) return null;
     return toArrayBuffer(response.data);
   };
@@ -55,13 +62,14 @@ export function cachedTileReader(
   }
   const cache = new Map<string, ReturnType<TileReader>>();
 
-  return (z, x, y) => {
+  return (z, x, y, signal) => {
+    if (signal?.aborted) return Promise.reject(signal.reason);
     const key = `${z}/${x}/${y}`;
     let pending = cache.get(key);
     if (pending) {
       cache.delete(key);
       cache.set(key, pending);
-      return pending;
+      return waitForRead(pending, signal);
     }
     pending = readTile(z, x, y).catch((error: unknown) => {
       if (cache.get(key) === pending) cache.delete(key);
@@ -72,6 +80,6 @@ export function cachedTileReader(
       const oldest = cache.keys().next().value;
       if (oldest !== undefined) cache.delete(oldest);
     }
-    return pending;
+    return waitForRead(pending, signal);
   };
 }

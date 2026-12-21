@@ -7,6 +7,7 @@ import {
   validateZoom,
 } from "./tile-math.js";
 import type { BuildUnderzoomMvtOptions, TileCoord } from "./types.js";
+import { waitForRead } from "./wait-for-read.js";
 
 function throwIfAborted(signal?: AbortSignal): void {
   if (signal?.aborted) {
@@ -14,30 +15,9 @@ function throwIfAborted(signal?: AbortSignal): void {
   }
 }
 
-async function readWithAbort<T>(
-  request: Promise<T>,
-  signal?: AbortSignal
-): Promise<T> {
-  if (!signal) return request;
-  let onAbort!: () => void;
-  const aborted = new Promise<never>((_, reject) => {
-    onAbort = () => reject(new DOMException("Aborted", "AbortError"));
-    signal.addEventListener("abort", onAbort, { once: true });
-    if (signal.aborted) onAbort();
-  });
-  try {
-    return await Promise.race([request, aborted]);
-  } catch (error) {
-    throwIfAborted(signal);
-    throw error;
-  } finally {
-    signal.removeEventListener("abort", onAbort);
-  }
-}
-
 /**
  * Build an MVT for display zoom `z` by merging source tiles at `sourceZoom`.
- * When `z >= sourceZoom`, returns the source tile unchanged (pass-through).
+ * At `z === sourceZoom` the source tile is passed through.
  */
 export async function buildUnderzoomMvt(
   options: BuildUnderzoomMvtOptions
@@ -72,10 +52,16 @@ export async function buildUnderzoomMvt(
   }
 
   if (z === sourceZoom) {
-    const passthrough = await readWithAbort(readTile(z, x, y, signal), signal);
-    throwIfAborted(signal);
-    if (passthrough == null) return new Uint8Array(0);
-    return toOwnedUint8Array(passthrough);
+    try {
+      const passthrough = await waitForRead(readTile(z, x, y, signal), signal);
+      throwIfAborted(signal);
+      return passthrough == null
+        ? new Uint8Array(0)
+        : toOwnedUint8Array(passthrough);
+    } catch (error) {
+      throwIfAborted(signal);
+      throw error;
+    }
   }
 
   const scale = 2 ** (sourceZoom - z);
@@ -99,8 +85,10 @@ export async function buildUnderzoomMvt(
   let failure: { error: unknown } | undefined;
   let rejectWaiting: ((error: unknown) => void) | undefined;
   function fail(error: unknown): void {
-    failure ??= { error };
+    if (failure) return;
+    failure = { error };
     rejectWaiting?.(error);
+    childReads.abort();
   }
   function waitForChild(request: Promise<ChildMvtTile>): Promise<ChildMvtTile> {
     return new Promise((resolve, reject) => {
@@ -112,10 +100,7 @@ export async function buildUnderzoomMvt(
       void request.then(resolve, reject);
     });
   }
-  const onAbort = () => {
-    fail(new DOMException("Aborted", "AbortError"));
-    childReads.abort();
-  };
+  const onAbort = () => fail(new DOMException("Aborted", "AbortError"));
   signal?.addEventListener("abort", onAbort, { once: true });
   async function readChild(child: TileCoord): Promise<ChildMvtTile> {
     throwIfAborted(signal);
@@ -129,6 +114,7 @@ export async function buildUnderzoomMvt(
     };
   }
   function prefetch(): boolean {
+    if (failure) throw failure.error;
     const next = children.next();
     if (next.done) return false;
     const request = readChild(next.value);

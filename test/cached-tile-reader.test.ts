@@ -31,4 +31,39 @@ describe("cachedTileReader", () => {
   it("rejects invalid cache sizes", () => {
     expect(() => cachedTileReader(async () => null, 0)).toThrow(RangeError);
   });
+
+  it("ends an aborted caller's wait while preserving the cached read", async () => {
+    let complete!: (value: Uint8Array) => void;
+    const upstream = vi.fn<TileReader>().mockImplementation(
+      () =>
+        new Promise<Uint8Array>((resolve) => {
+          complete = resolve;
+        })
+    );
+    const read = cachedTileReader(upstream);
+    const controller = new AbortController();
+    const rejected = expect(
+      read(1, 0, 0, controller.signal)
+    ).rejects.toMatchObject({ name: "AbortError" });
+    const live = read(1, 0, 0);
+    controller.abort();
+    await rejected;
+    const bytes = Uint8Array.of(1);
+    complete(bytes);
+    await expect(live).resolves.toBe(bytes);
+    await expect(read(1, 0, 0)).resolves.toBe(bytes);
+    expect(upstream).toHaveBeenCalledExactlyOnceWith(1, 0, 0);
+    const cacheHit = new AbortController();
+    const hit = read(1, 0, 0, cacheHit.signal);
+    cacheHit.abort();
+    await expect(hit).rejects.toMatchObject({ name: "AbortError" });
+  }, 1000);
+
+  it("skips the upstream when the caller has already aborted", async () => {
+    const upstream = vi.fn<TileReader>().mockResolvedValue(null);
+    await expect(
+      cachedTileReader(upstream)(1, 0, 0, AbortSignal.abort())
+    ).rejects.toMatchObject({ name: "AbortError" });
+    expect(upstream).not.toHaveBeenCalled();
+  });
 });

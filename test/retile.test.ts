@@ -1,6 +1,6 @@
 ﻿import { VectorTile } from "@mapbox/vector-tile";
 import { PbfReader } from "pbf";
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
 import { lineTileMvt } from "./helpers/mvt-fixture.js";
 import { buildUnderzoomMvt } from "../src/retile.js";
 import { mergeChildMvtTiles } from "../src/merge-child-mvt.js";
@@ -143,6 +143,34 @@ describe("buildUnderzoomMvt", () => {
       expect(pendingSignals).toHaveLength(sourceZoom === 1 ? 1 : 4);
       for (const signal of pendingSignals) expect(signal?.aborted).toBe(true);
     }
+  });
+
+  it("does not refill the read window after a prefetched read has failed", async () => {
+    let complete!: (value: null) => void;
+    let fail!: (error: Error) => void;
+    const first = new Promise<null>((resolve) => {
+      complete = resolve;
+    });
+    const second = new Promise<null>((_resolve, reject) => {
+      fail = reject;
+    });
+    const readTile = vi
+      .fn()
+      .mockReturnValueOnce(first)
+      .mockReturnValueOnce(second)
+      .mockResolvedValue(null);
+    const result = buildUnderzoomMvt({
+      z: 1,
+      x: 0,
+      y: 0,
+      sourceZoom: 2,
+      maxConcurrentReads: 2,
+      readTile,
+    });
+    complete(null);
+    fail(new Error("prefetch failed"));
+    await expect(result).rejects.toThrow("prefetch failed");
+    expect(readTile).toHaveBeenCalledTimes(2);
   });
 
   it("returns independent bytes for pass-through tiles", async () => {

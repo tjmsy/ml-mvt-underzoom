@@ -11,6 +11,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 - Add `maxConcurrentReads` to `buildUnderzoomMvt` and `registerMvtUnderzoomProtocol` to configure the per-output-tile read window (default 8).
 - Add a local, offline loading benchmark with `npm run bench:local`.
+- Add `sharedTileReader` for cancellable sharing of pending source tile reads.
 
 ### Changed
 
@@ -25,6 +26,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Preserve separate polygon exteriors during seam dissolve.
 - Keep pass-through output buffers independent of reader-owned bytes.
 - Scope protocol registration to each MapLibre instance and stop waiting promptly on abort or read failure.
+- Pass cancellation through to XYZ and PMTiles readers, and stop prefetching when a read fails.
+- Let callers of `cachedTileReader` cancel their own wait while the cache fills.
 
 ## [0.2.0] - 2026-08-29
 

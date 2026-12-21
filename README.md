@@ -138,8 +138,8 @@ the wrapper directly. `buildUnderzoomMvt` returns independently owned bytes.
 Wrap a reader with `cachedTileReader(readTile, maxEntries)` to reuse requests
 and results. The default capacity is 256 entries. The cache evicts the least
 recently used entry when full and removes rejected requests so they can be
-retried. Pending requests also count toward the capacity. This cache owns
-its reads, so caller cancellation leaves an upstream read running.
+retried. Pending requests also count toward the capacity. Caller cancellation
+ends that caller's wait and leaves the upstream read running for the cache.
 
 ### MapLibre protocol
 

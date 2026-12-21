@@ -57,4 +57,35 @@ describe("tile readers", () => {
     });
     expect(getZxy).toHaveBeenCalledWith(1, 0, 0, signal);
   });
+
+  it("skips already aborted XYZ and PMTiles reads", async () => {
+    const fetch = vi.fn<typeof globalThis.fetch>();
+    const getZxy = vi.fn();
+    const signal = AbortSignal.abort();
+    const xyz = xyzTileReader({
+      urlTemplate: "https://example.test/{z}/{x}/{y}",
+      fetch,
+    });
+    await expect(xyz(1, 0, 0, signal)).rejects.toMatchObject({
+      name: "AbortError",
+    });
+    await expect(
+      pmtilesTileReader({ getZxy })(1, 0, 0, signal)
+    ).rejects.toMatchObject({ name: "AbortError" });
+    expect(fetch).not.toHaveBeenCalled();
+    expect(getZxy).not.toHaveBeenCalled();
+  });
+
+  it("observes abort when the PMTiles adapter returns late bytes", async () => {
+    const controller = new AbortController();
+    const read = pmtilesTileReader({
+      getZxy: async () => {
+        controller.abort();
+        return { data: Uint8Array.of(1) };
+      },
+    });
+    await expect(read(1, 0, 0, controller.signal)).rejects.toMatchObject({
+      name: "AbortError",
+    });
+  });
 });
