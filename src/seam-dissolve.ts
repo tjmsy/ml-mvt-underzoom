@@ -112,13 +112,6 @@ function propKey(properties: Record<string, unknown>): string {
   return JSON.stringify(keys.map((key) => [key, properties[key]]));
 }
 
-function spansOverlap(
-  a: { min: number; max: number },
-  b: { min: number; max: number }
-): boolean {
-  return a.min <= b.max && b.min <= a.max;
-}
-
 function verticalSeamSpan(
   ring: TilePoint[],
   seamX: number
@@ -159,36 +152,48 @@ function horizontalSeamSpan(
   return found ? { min, max } : null;
 }
 
-function ringsOverlapOnVerticalSeam(
-  geomA: TilePoint[][],
-  geomB: TilePoint[][],
-  seamX: number
-): boolean {
-  for (const ringA of geomA) {
-    const spanA = verticalSeamSpan(ringA, seamX);
-    if (!spanA) continue;
-    for (const ringB of geomB) {
-      const spanB = verticalSeamSpan(ringB, seamX);
-      if (spanB && spansOverlap(spanA, spanB)) return true;
+type SeamInterval = { index: number; min: number; max: number };
+
+function seamIntervals(
+  indices: number[],
+  features: PolygonFeatureLike[],
+  seam: number,
+  axis: "x" | "y"
+): SeamInterval[] {
+  const span = axis === "x" ? verticalSeamSpan : horizontalSeamSpan;
+  const intervals: SeamInterval[] = [];
+  for (const index of indices) {
+    for (const ring of features[index].geometry) {
+      const range = span(ring, seam);
+      if (range) intervals.push({ index, ...range });
     }
   }
-  return false;
+  return intervals.sort((a, b) => a.min - b.min);
 }
 
-function ringsOverlapOnHorizontalSeam(
-  geomA: TilePoint[][],
-  geomB: TilePoint[][],
-  seamY: number
+/** Compare only intervals that overlap along the same seam. */
+function joinSeamIntervals(
+  left: SeamInterval[],
+  right: SeamInterval[],
+  uf: UnionFind
 ): boolean {
-  for (const ringA of geomA) {
-    const spanA = horizontalSeamSpan(ringA, seamY);
-    if (!spanA) continue;
-    for (const ringB of geomB) {
-      const spanB = horizontalSeamSpan(ringB, seamY);
-      if (spanB && spansOverlap(spanA, spanB)) return true;
+  const active = new Set<SeamInterval>();
+  let cursor = 0;
+  let joined = false;
+  for (const a of left) {
+    while (cursor < right.length && right[cursor].min <= a.max) {
+      active.add(right[cursor++]);
+    }
+    for (const b of active) {
+      if (b.max < a.min) {
+        active.delete(b);
+      } else if (b.min <= a.max) {
+        uf.union(a.index, b.index);
+        joined = true;
+      }
     }
   }
-  return false;
+  return joined;
 }
 
 class UnionFind {
@@ -219,6 +224,22 @@ class UnionFind {
   }
 }
 
+/** Balance unions so large groups do not repeatedly process the whole result. */
+function unionGroup(
+  features: PolygonFeatureLike[],
+  indices: number[],
+  start: number,
+  end: number
+): MultiPolygon {
+  if (end - start === 1)
+    return ringsToMultiPolygon(features[indices[start]].geometry);
+  const middle = start + Math.floor((end - start) / 2);
+  return polygonClipping.union(
+    unionGroup(features, indices, start, middle),
+    unionGroup(features, indices, middle, end)
+  );
+}
+
 function pushBucket(
   buckets: Map<string, number[]>,
   key: string,
@@ -240,44 +261,52 @@ export function dissolvePolygonsAtSeams(
 ): PolygonFeatureLike[] {
   if (features.length <= 1 || scale <= 1) return features;
 
-  const bboxes = features.map((feature) => polygonBbox(feature.geometry));
-  const keys = features.map((feature) => propKey(feature.properties));
   const uf = new UnionFind(features.length);
   const cell = extent / scale;
   let hasOverlap = false;
-
-  for (const axis of ["x", "y"] as const) {
-    const before = new Map<string, number[]>();
-    const after = new Map<string, number[]>();
-    for (let i = 0; i < features.length; i++) {
+  const buckets = {
+    x: {
+      before: new Map<string, number[]>(),
+      after: new Map<string, number[]>(),
+    },
+    y: {
+      before: new Map<string, number[]>(),
+      after: new Map<string, number[]>(),
+    },
+  };
+  for (let i = 0; i < features.length; i++) {
+    const bbox = polygonBbox(features[i].geometry);
+    let key: string | undefined;
+    for (const axis of ["x", "y"] as const) {
       const position = axis === "x" ? features[i].relX : features[i].relY;
-      const min = axis === "x" ? bboxes[i].minX : bboxes[i].minY;
-      const max = axis === "x" ? bboxes[i].maxX : bboxes[i].maxY;
+      const min = axis === "x" ? bbox.minX : bbox.minY;
+      const max = axis === "x" ? bbox.maxX : bbox.maxY;
       if (position > 0 && min === position * cell) {
-        pushBucket(after, JSON.stringify([position, keys[i]]), i);
+        key ??= propKey(features[i].properties);
+        pushBucket(buckets[axis].after, JSON.stringify([position, key]), i);
       }
       if (position < scale - 1 && max === (position + 1) * cell) {
-        pushBucket(before, JSON.stringify([position + 1, keys[i]]), i);
+        key ??= propKey(features[i].properties);
+        pushBucket(
+          buckets[axis].before,
+          JSON.stringify([position + 1, key]),
+          i
+        );
       }
     }
+  }
+  for (const axis of ["x", "y"] as const) {
+    const { before, after } = buckets[axis];
     for (const [key, left] of before) {
       const right = after.get(key);
       if (!right) continue;
       const position =
         axis === "x" ? features[left[0]].relX : features[left[0]].relY;
       const seam = (position + 1) * cell;
-      const overlaps =
-        axis === "x"
-          ? ringsOverlapOnVerticalSeam
-          : ringsOverlapOnHorizontalSeam;
-      for (const a of left) {
-        for (const b of right) {
-          if (overlaps(features[a].geometry, features[b].geometry, seam)) {
-            uf.union(a, b);
-            hasOverlap = true;
-          }
-        }
-      }
+      const leftIntervals = seamIntervals(left, features, seam, axis);
+      const rightIntervals = seamIntervals(right, features, seam, axis);
+      if (joinSeamIntervals(leftIntervals, rightIntervals, uf))
+        hasOverlap = true;
     }
   }
 
@@ -301,15 +330,9 @@ export function dissolvePolygonsAtSeams(
       continue;
     }
 
-    let merged = ringsToMultiPolygon(features[indices[0]].geometry);
+    const merged = unionGroup(features, indices, 0, indices.length);
     const relX = features[indices[0]].relX;
     const relY = features[indices[0]].relY;
-    for (let k = 1; k < indices.length; k++) {
-      merged = polygonClipping.union(
-        merged,
-        ringsToMultiPolygon(features[indices[k]].geometry)
-      );
-    }
     out.push(
       ...multiPolygonToFeatures(
         merged,

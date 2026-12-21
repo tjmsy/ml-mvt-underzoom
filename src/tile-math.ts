@@ -37,6 +37,18 @@ export function childTilesForParent(
   parentY: number,
   childZ: number
 ): TileCoord[] {
+  return Array.from(
+    iterateChildTilesForParent(parentZ, parentX, parentY, childZ)
+  );
+}
+
+/** Iterate without allocating an array of all child coordinates. */
+export function* iterateChildTilesForParent(
+  parentZ: number,
+  parentX: number,
+  parentY: number,
+  childZ: number
+): Generator<TileCoord, void> {
   validateTileCoord({ z: parentZ, x: parentX, y: parentY });
   validateZoom(childZ);
   if (childZ < parentZ) {
@@ -49,13 +61,11 @@ export function childTilesForParent(
   }
   const minX = parentX * scale;
   const minY = parentY * scale;
-  const tiles: TileCoord[] = [];
   for (let dx = 0; dx < scale; dx++) {
     for (let dy = 0; dy < scale; dy++) {
-      tiles.push({ z: childZ, x: minX + dx, y: minY + dy });
+      yield { z: childZ, x: minX + dx, y: minY + dy };
     }
   }
-  return tiles;
 }
 
 export function tileKey(tile: TileCoord): string {

@@ -3,6 +3,8 @@ import { PbfReader } from "pbf";
 import { describe, expect, it } from "vitest";
 import { lineTileMvt } from "./helpers/mvt-fixture.js";
 import { buildUnderzoomMvt } from "../src/retile.js";
+import { mergeChildMvtTiles } from "../src/merge-child-mvt.js";
+import { childTilesForParent } from "../src/tile-math.js";
 import type { TileReader } from "../src/types.js";
 
 function countLayerFeatures(data: Uint8Array, layerName: string): number {
@@ -19,6 +21,119 @@ function horizontalLineTile(layerName: string): Uint8Array<ArrayBuffer> {
 }
 
 describe("buildUnderzoomMvt", () => {
+  it("preserves tile order across prefetch window rotations", async () => {
+    const coords = childTilesForParent(0, 0, 0, 2);
+    const buffers = coords.map(({ x, y }) =>
+      lineTileMvt(
+        "roads",
+        [
+          { x: 100, y: 100 },
+          { x: 500, y: 500 },
+        ],
+        { x, y }
+      )
+    );
+    const expected = mergeChildMvtTiles(
+      coords.map((coord, i) => ({
+        coord,
+        relX: coord.x,
+        relY: coord.y,
+        buffer: buffers[i],
+      })),
+      { displayZ: 0, sourceZoom: 2 }
+    );
+    const actual = await buildUnderzoomMvt({
+      z: 0,
+      x: 0,
+      y: 0,
+      sourceZoom: 2,
+      maxConcurrentReads: 3,
+      readTile: async (_z, x, y) => {
+        for (let n = 0; n < 3 - y; n++) await Promise.resolve();
+        return buffers[x * 4 + y];
+      },
+    });
+    expect(actual).toEqual(expected);
+  });
+
+  it("observes an abort raised by the final tile error callback", async () => {
+    const controller = new AbortController();
+    await expect(
+      buildUnderzoomMvt({
+        z: 0,
+        x: 0,
+        y: 0,
+        sourceZoom: 1,
+        signal: controller.signal,
+        readTile: async (_z, x, y) =>
+          x === 1 && y === 1 ? new Uint8Array([0x1a, 0x01, 0xff]) : null,
+        onTileError: () => controller.abort(),
+      })
+    ).rejects.toMatchObject({ name: "AbortError" });
+  });
+
+  it("bounds concurrent reads and continues as tiles are consumed", async () => {
+    const releases: Array<() => void> = [];
+    let active = 0;
+    let peak = 0;
+    const result = buildUnderzoomMvt({
+      z: 1,
+      x: 0,
+      y: 0,
+      sourceZoom: 2,
+      maxConcurrentReads: 2,
+      readTile: async () => {
+        active++;
+        peak = Math.max(peak, active);
+        await new Promise<void>((resolve) => releases.push(resolve));
+        active--;
+        return null;
+      },
+    });
+    expect(releases).toHaveLength(2);
+    releases[0]();
+    await new Promise<void>((resolve) => setTimeout(resolve, 0));
+    expect(releases).toHaveLength(3);
+    releases[1]();
+    await new Promise<void>((resolve) => setTimeout(resolve, 0));
+    expect(releases).toHaveLength(4);
+    releases[2]();
+    releases[3]();
+    expect((await result).byteLength).toBe(0);
+    expect(peak).toBe(2);
+  });
+
+  it("fails promptly if a later prefetched read fails", async () => {
+    const result = buildUnderzoomMvt({
+      z: 1,
+      x: 0,
+      y: 0,
+      sourceZoom: 2,
+      maxConcurrentReads: 2,
+      readTile: async (_z, _x, y) => {
+        if (y === 0) return new Promise<null>(() => {});
+        throw new Error("read failed");
+      },
+    });
+    await expect(result).rejects.toThrow("read failed");
+  });
+
+  it("aborts without waiting for an unresponsive reader", async () => {
+    for (const sourceZoom of [1, 2]) {
+      const controller = new AbortController();
+      const result = buildUnderzoomMvt({
+        z: 1,
+        x: 0,
+        y: 0,
+        sourceZoom,
+        signal: controller.signal,
+        readTile: async () => new Promise<null>(() => {}),
+      });
+      controller.abort();
+      await expect(result).rejects.toMatchObject({ name: "AbortError" });
+    }
+  });
+
   it("returns independent bytes for pass-through tiles", async () => {
     const source = new Uint8Array([1, 2, 3]);
     const result = await buildUnderzoomMvt({

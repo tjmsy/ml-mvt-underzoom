@@ -22,6 +22,8 @@ export type BuildUnderzoomMvtOptions = {
   sourceZoom: number;
   /** Fetch raw MVT bytes. Return null/undefined when the tile is missing. */
   readTile: TileReader;
+  /** Maximum number of source tile reads in flight per output tile (default 8). */
+  maxConcurrentReads?: number;
   /**
    * Source layers to merge. When omitted, all layers found in child tiles are kept.
    */
@@ -34,7 +36,7 @@ export type BuildUnderzoomMvtOptions = {
   dissolveSeams?: boolean;
   /** Layers to dissolve at internal seams (e.g. ["BldA"]). Required when dissolveSeams is true. */
   dissolveSeamsLayers?: string[];
-  /** Stop processing when aborted. The reader itself is not passed the signal. */
+  /** Stop waiting and processing when aborted. The reader is not passed the signal. */
   signal?: AbortSignal;
   /** Called when a child MVT tile fails to parse during merge. */
   onTileError?: (error: unknown, coord: TileCoord) => void;
@@ -45,6 +47,8 @@ export type RegisterMvtUnderzoomProtocolOptions = {
   protocol?: string;
   sourceZoom: number;
   readTile: TileReader;
+  /** Maximum number of source tile reads in flight per output tile (default 8). */
+  maxConcurrentReads?: number;
   sourceLayers?: string[];
   extent?: number;
   buffer?: number;

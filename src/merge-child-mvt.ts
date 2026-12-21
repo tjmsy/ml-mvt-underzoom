@@ -1,7 +1,7 @@
 import { VectorTile } from "@mapbox/vector-tile";
 import { PbfReader } from "pbf";
 import vtpbf from "vt-pbf";
-import { toArrayBuffer, toOwnedUint8Array } from "./buffer.js";
+import { toOwnedUint8Array } from "./buffer.js";
 import { DEFAULT_MVT_BUFFER, DEFAULT_MVT_EXTENT } from "./mvt-constants.js";
 import {
   childClipBounds,
@@ -51,21 +51,12 @@ export type MergeChildMvtOptions = {
   onTileError?: (error: unknown, coord: TileCoord) => void;
 };
 
-function shouldKeepLayer(layerName: string, sourceLayers?: string[]): boolean {
-  if (!sourceLayers || sourceLayers.length === 0) return true;
-  return sourceLayers.includes(layerName);
-}
-
-function shouldDissolveLayer(
-  layerName: string,
-  dissolveSeamsLayers?: string[]
-): boolean {
-  if (!dissolveSeamsLayers || dissolveSeamsLayers.length === 0) return false;
-  return dissolveSeamsLayers.includes(layerName);
-}
-
-function loadSelfGeometry(this: { geometry: unknown }) {
+function loadSelfGeometry(this: { geometry: TilePoint[][] }) {
   return this.geometry;
+}
+
+function loadPolygonGeometry(this: { geometry: TilePoint[][] }) {
+  return closePolygonRings(this.geometry);
 }
 
 function transformRing(
@@ -73,16 +64,12 @@ function transformRing(
   scale: number,
   offsetX: number,
   offsetY: number
-): TilePoint[] {
-  const out = new Array(ring.length);
+): void {
   for (let p = 0; p < ring.length; p++) {
     const pt = ring[p];
-    out[p] = {
-      x: Math.round(pt.x / scale + offsetX),
-      y: Math.round(pt.y / scale + offsetY),
-    };
+    pt.x = Math.round(pt.x / scale + offsetX);
+    pt.y = Math.round(pt.y / scale + offsetY);
   }
-  return out;
 }
 
 function ringArea(ring: TilePoint[]): number {
@@ -98,7 +85,7 @@ function ringArea(ring: TilePoint[]): number {
 function clipGeometryToChildBounds(
   type: number,
   rings: TilePoint[][],
-  sourceRings: TilePoint[][],
+  sourceSigns: number[],
   bounds: ReturnType<typeof childClipBounds>
 ): TilePoint[][] {
   if (type === MVT_POINT) {
@@ -131,7 +118,7 @@ function clipGeometryToChildBounds(
       const ring = rings[i];
       const normalized = normalizeRing(ring);
       // Determine ring roles before rounding can collapse a small exterior.
-      const sign = Math.sign(ringArea(sourceRings[i]));
+      const sign = sourceSigns[i];
       if (!sign) continue;
       if (!exteriorSign) exteriorSign = sign;
       const part = normalizeRing(clipRingToBounds(normalized, bounds));
@@ -154,6 +141,13 @@ export function mergeChildMvtTiles(
   childTiles: ChildMvtTile[],
   options: MergeChildMvtOptions
 ): Uint8Array<ArrayBuffer> {
+  const merger = createMvtMerger(options);
+  for (const child of childTiles) merger.add(child);
+  return merger.finish();
+}
+
+/** Incremental merger used to release source tiles after decoding. */
+export function createMvtMerger(options: MergeChildMvtOptions) {
   const {
     displayZ,
     sourceZoom,
@@ -186,16 +180,19 @@ export function mergeChildMvtTiles(
 
   const scale = 2 ** zoomDiff;
   const cellExtent = extent / scale;
+  const keptLayers = sourceLayers?.length ? new Set(sourceLayers) : undefined;
+  const dissolvedLayers = dissolveSeamsLayers?.length
+    ? new Set(dissolveSeamsLayers)
+    : undefined;
 
   const mergedLayers: Record<string, MergedLayer> = Object.create(null);
   let totalFeatures = 0;
 
-  for (let c = 0; c < childTiles.length; c++) {
-    const child = childTiles[c];
-    if (!child.buffer || child.buffer.byteLength === 0) continue;
+  function add(child: ChildMvtTile): void {
+    if (!child.buffer || child.buffer.byteLength === 0) return;
 
     try {
-      const tile = new VectorTile(new PbfReader(toArrayBuffer(child.buffer)));
+      const tile = new VectorTile(new PbfReader(child.buffer));
       const layerNames = Object.keys(tile.layers);
 
       const offsetX = child.relX * cellExtent;
@@ -210,7 +207,7 @@ export function mergeChildMvtTiles(
 
       for (let l = 0; l < layerNames.length; l++) {
         const layerName = layerNames[l];
-        if (!shouldKeepLayer(layerName, sourceLayers)) continue;
+        if (keptLayers && !keptLayers.has(layerName)) continue;
 
         const layer = tile.layers[layerName];
         let targetLayer = mergedLayers[layerName];
@@ -231,25 +228,30 @@ export function mergeChildMvtTiles(
         }
 
         const layerLen = layer.length;
+        const coordinateDivisor = (layer.extent * scale) / extent;
         for (let i = 0; i < layerLen; i++) {
           const feature = layer.feature(i);
-          const rawGeometry = feature.loadGeometry();
-          const coordinateDivisor = (layer.extent * scale) / extent;
-
-          const transformed: TilePoint[][] = new Array(rawGeometry.length);
-          for (let r = 0; r < rawGeometry.length; r++) {
-            transformed[r] = transformRing(
-              rawGeometry[r],
-              coordinateDivisor,
-              offsetX,
-              offsetY
-            );
+          if (
+            feature.type !== MVT_POINT &&
+            feature.type !== MVT_LINE &&
+            feature.type !== MVT_POLYGON
+          )
+            continue;
+          // loadGeometry creates fresh points for this feature. Transform
+          // those points in place to avoid a second geometry allocation.
+          const transformed = feature.loadGeometry();
+          const sourceSigns =
+            feature.type === MVT_POLYGON
+              ? transformed.map((ring) => Math.sign(ringArea(ring)))
+              : [];
+          for (const ring of transformed) {
+            transformRing(ring, coordinateDivisor, offsetX, offsetY);
           }
 
           const clipped = clipGeometryToChildBounds(
             feature.type,
             transformed,
-            rawGeometry,
+            sourceSigns,
             clipBounds
           );
           if (clipped.length === 0) continue;
@@ -259,7 +261,10 @@ export function mergeChildMvtTiles(
             type: feature.type,
             geometry: clipped,
             properties: feature.properties ?? EMPTY_PROPERTIES,
-            loadGeometry: loadSelfGeometry,
+            loadGeometry:
+              feature.type === MVT_POLYGON
+                ? loadPolygonGeometry
+                : loadSelfGeometry,
             relX: child.relX,
             relY: child.relY,
           });
@@ -272,65 +277,48 @@ export function mergeChildMvtTiles(
     }
   }
 
-  if (totalFeatures === 0) return new Uint8Array(0);
+  function finish(): Uint8Array<ArrayBuffer> {
+    if (totalFeatures === 0) return new Uint8Array(0);
 
-  if (dissolveSeams && scale > 1) {
-    for (const layerName of Object.keys(mergedLayers)) {
-      if (!shouldDissolveLayer(layerName, dissolveSeamsLayers)) continue;
+    if (dissolveSeams && scale > 1) {
+      for (const layerName of Object.keys(mergedLayers)) {
+        if (!dissolvedLayers?.has(layerName)) continue;
 
-      const layer = mergedLayers[layerName];
-      const polygons: MergedFeature[] = [];
-      const other: MergedFeature[] = [];
+        const layer = mergedLayers[layerName];
+        const polygons: MergedFeature[] = [];
+        const other: MergedFeature[] = [];
 
-      for (const feature of layer._features) {
-        if (feature.type === MVT_POLYGON) polygons.push(feature);
-        else other.push(feature);
-      }
+        for (const feature of layer._features) {
+          if (feature.type === MVT_POLYGON) polygons.push(feature);
+          else other.push(feature);
+        }
 
-      if (polygons.length <= 1) continue;
+        if (polygons.length <= 1) continue;
 
-      const dissolved = dissolvePolygonsAtSeams(
-        polygons.map((feature) => ({
+        const dissolved = dissolvePolygonsAtSeams(polygons, scale, extent);
+
+        const dissolvedFeatures: MergedFeature[] = dissolved.map((feature) => ({
           id: feature.id,
+          type: MVT_POLYGON,
           geometry: feature.geometry,
           properties: feature.properties,
-          relX: feature.relX ?? 0,
-          relY: feature.relY ?? 0,
-        })),
-        scale,
-        extent
-      );
+          relX: feature.relX,
+          relY: feature.relY,
+          loadGeometry: loadPolygonGeometry,
+        }));
 
-      const dissolvedFeatures: MergedFeature[] = dissolved.map((feature) => ({
-        id: feature.id,
-        type: MVT_POLYGON,
-        geometry: feature.geometry,
-        properties: feature.properties,
-        loadGeometry: loadSelfGeometry,
-      }));
-
-      layer._features = [...other, ...dissolvedFeatures];
-      layer.length = layer._features.length;
-    }
-
-    totalFeatures = 0;
-    for (const layerName of Object.keys(mergedLayers)) {
-      totalFeatures += mergedLayers[layerName]._features.length;
-    }
-    if (totalFeatures === 0) return new Uint8Array(0);
-  }
-
-  for (const layerName of Object.keys(mergedLayers)) {
-    const layer = mergedLayers[layerName];
-    for (const feature of layer._features) {
-      if (feature.type === MVT_POLYGON) {
-        feature.geometry = closePolygonRings(feature.geometry);
+        layer._features = [...other, ...dissolvedFeatures];
+        layer.length = layer._features.length;
+        totalFeatures += dissolvedFeatures.length - polygons.length;
       }
-    }
-  }
 
-  const out = vtpbf({ layers: mergedLayers });
-  return toOwnedUint8Array(out);
+      if (totalFeatures === 0) return new Uint8Array(0);
+    }
+
+    const out = vtpbf({ layers: mergedLayers });
+    return toOwnedUint8Array(out);
+  }
+  return { add, finish };
 }
 
 type MergedFeature = {
@@ -339,8 +327,8 @@ type MergedFeature = {
   geometry: TilePoint[][];
   properties: Record<string, unknown>;
   loadGeometry: typeof loadSelfGeometry;
-  relX?: number;
-  relY?: number;
+  relX: number;
+  relY: number;
 };
 
 type MergedLayer = {

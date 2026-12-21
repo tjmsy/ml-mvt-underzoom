@@ -63,6 +63,7 @@ export function registerMvtUnderzoomProtocol(
         y,
         sourceZoom: options.sourceZoom,
         readTile: options.readTile,
+        maxConcurrentReads: options.maxConcurrentReads,
         sourceLayers: options.sourceLayers,
         extent: options.extent,
         buffer: options.buffer,

@@ -173,6 +173,22 @@ const scheme = registerMvtUnderzoomProtocol(maplibregl, {
 
 Any `z` below `sourceZoom` is supported (one step, two steps, etc.). Each parent tile reads `4^(sourceZoom − z)` source tiles. Wider gaps cost more I/O per request.
 
+Source tiles are prefetched in a bounded window and decoded incrementally.
+Set `maxConcurrentReads` in either `buildUnderzoomMvt` or
+`registerMvtUnderzoomProtocol` to adjust the window. The default is 8.
+The limit applies per output tile. The underlying reader can have its own
+cache and concurrency limits.
+
+### Local performance benchmark
+
+Run `npm run bench:local` for an offline comparison of eager and incremental
+loading. The benchmark checks that both produce identical output. The
+`BENCH_ZOOM_GAP`, `BENCH_FEATURES`, and `BENCH_ITERATIONS` environment
+variables control the workload. To compare process peak RSS, run
+`scripts/bench-local.mjs` in separate Node processes with `BENCH_STRATEGY`
+set to `eager` and `incremental` after building. Peak RSS includes the
+runtime and is affected by garbage collection.
+
 ### Polygon layers
 
 When underzooming **polygon** layers (buildings, land use, etc.), child tiles are clipped at internal merge seams so quadrant halves do not overlap. For cleaner outlines across those seams, opt in to seam dissolve:
@@ -191,8 +207,9 @@ registerMvtUnderzoomProtocol(maplibregl, {
 
 Merged polygons retain the feature ID of the first contributing polygon.
 At the source zoom, tiles are returned unchanged, including all source layers.
-An abort signal stops processing when a read completes. Custom readers can
-implement their own request cancellation if needed.
+An abort signal stops waiting and processing promptly. The reader is not
+passed the signal, so already-started requests may continue. Custom readers
+can implement their own request cancellation if needed.
 
 ## License
 

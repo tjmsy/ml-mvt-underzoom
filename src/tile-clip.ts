@@ -81,6 +81,7 @@ export function clipRingToBounds(
   bounds: TileClipBounds
 ): TilePoint[] {
   if (ring.length === 0) return [];
+  if (ring.every((point) => pointInBounds(point, bounds))) return ring;
 
   let output = ring;
   const edges: Edge[] = ["left", "right", "top", "bottom"];
@@ -176,6 +177,7 @@ export function clipLineToBounds(
   bounds: TileClipBounds
 ): TilePoint[][] {
   if (line.length < 2) return [];
+  if (line.every((point) => pointInBounds(point, bounds))) return [line];
 
   const segments: TilePoint[][] = [];
   let current: TilePoint[] = [];
