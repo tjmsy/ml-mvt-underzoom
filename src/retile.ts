@@ -27,6 +27,9 @@ async function readWithAbort<T>(
   });
   try {
     return await Promise.race([request, aborted]);
+  } catch (error) {
+    throwIfAborted(signal);
+    throw error;
   } finally {
     signal.removeEventListener("abort", onAbort);
   }
@@ -69,7 +72,7 @@ export async function buildUnderzoomMvt(
   }
 
   if (z === sourceZoom) {
-    const passthrough = await readWithAbort(readTile(z, x, y), signal);
+    const passthrough = await readWithAbort(readTile(z, x, y, signal), signal);
     throwIfAborted(signal);
     if (passthrough == null) return new Uint8Array(0);
     return toOwnedUint8Array(passthrough);
@@ -88,6 +91,7 @@ export async function buildUnderzoomMvt(
   });
 
   const children = iterateChildTilesForParent(z, x, y, sourceZoom);
+  const childReads = new AbortController();
   const pending: Array<Promise<ChildMvtTile> | undefined> = [];
   let head = 0;
   let tail = 0;
@@ -108,11 +112,14 @@ export async function buildUnderzoomMvt(
       void request.then(resolve, reject);
     });
   }
-  const onAbort = () => fail(new DOMException("Aborted", "AbortError"));
+  const onAbort = () => {
+    fail(new DOMException("Aborted", "AbortError"));
+    childReads.abort();
+  };
   signal?.addEventListener("abort", onAbort, { once: true });
   async function readChild(child: TileCoord): Promise<ChildMvtTile> {
     throwIfAborted(signal);
-    const raw = await readTile(child.z, child.x, child.y);
+    const raw = await readTile(child.z, child.x, child.y, childReads.signal);
     throwIfAborted(signal);
     return {
       coord: child,
@@ -149,6 +156,9 @@ export async function buildUnderzoomMvt(
     }
     throwIfAborted(signal);
     return merger.finish();
+  } catch (error) {
+    childReads.abort();
+    throw error;
   } finally {
     rejectWaiting = undefined;
     pending.length = 0;

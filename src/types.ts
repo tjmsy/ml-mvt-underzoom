@@ -10,7 +10,8 @@ export type Bbox = [number, number, number, number];
 export type TileReader = (
   z: number,
   x: number,
-  y: number
+  y: number,
+  signal?: AbortSignal
 ) => Promise<ArrayBuffer | Uint8Array | null | undefined>;
 
 export type BuildUnderzoomMvtOptions = {
@@ -36,7 +37,7 @@ export type BuildUnderzoomMvtOptions = {
   dissolveSeams?: boolean;
   /** Layers to dissolve at internal seams (e.g. ["BldA"]). Required when dissolveSeams is true. */
   dissolveSeamsLayers?: string[];
-  /** Stop waiting and processing when aborted. The reader is not passed the signal. */
+  /** Stop waiting and processing when aborted. Readers can also cancel their I/O. */
   signal?: AbortSignal;
   /** Called when a child MVT tile fails to parse during merge. */
   onTileError?: (error: unknown, coord: TileCoord) => void;
@@ -66,6 +67,7 @@ export type PmtilesArchive = {
   getZxy: (
     z: number,
     x: number,
-    y: number
+    y: number,
+    signal?: AbortSignal
   ) => Promise<{ data: ArrayBuffer | Uint8Array } | null | undefined>;
 };

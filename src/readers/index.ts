@@ -5,6 +5,8 @@ import type {
   XyzTileReaderOptions,
 } from "../types.js";
 
+export { sharedTileReader } from "./shared-tile-reader.js";
+
 /** Build a TileReader from an XYZ URL template with `{z}` `{x}` `{y}` placeholders. */
 export function xyzTileReader(options: XyzTileReaderOptions): TileReader {
   const fetchFn = options.fetch ?? globalThis.fetch;
@@ -14,12 +16,12 @@ export function xyzTileReader(options: XyzTileReaderOptions): TileReader {
     );
   }
 
-  return async (z, x, y) => {
+  return async (z, x, y, signal) => {
     const url = options.urlTemplate
       .replaceAll("{z}", String(z))
       .replaceAll("{x}", String(x))
       .replaceAll("{y}", String(y));
-    const response = await fetchFn(url);
+    const response = await (signal ? fetchFn(url, { signal }) : fetchFn(url));
     if (response.status === 404 || response.status === 204) return null;
     if (!response.ok) {
       throw new Error(`Tile request failed (${response.status}): ${url}`);
@@ -30,8 +32,10 @@ export function xyzTileReader(options: XyzTileReaderOptions): TileReader {
 
 /** Build a TileReader from a PMTiles archive (`getZxy`). */
 export function pmtilesTileReader(archive: PmtilesArchive): TileReader {
-  return async (z, x, y) => {
-    const response = await archive.getZxy(z, x, y);
+  return async (z, x, y, signal) => {
+    const response = await (signal
+      ? archive.getZxy(z, x, y, signal)
+      : archive.getZxy(z, x, y));
     if (!response?.data) return null;
     return toArrayBuffer(response.data);
   };
@@ -39,7 +43,8 @@ export function pmtilesTileReader(archive: PmtilesArchive): TileReader {
 
 /**
  * Wrap a TileReader with a per-instance in-memory cache keyed by `z/x/y`.
- * Useful when adjacent parent tiles share child source tiles during pan.
+ * The cache owns the shared reads and leaves them running if a caller aborts.
+ * Use `sharedTileReader` for cancellable sharing without retaining results.
  */
 export function cachedTileReader(
   readTile: TileReader,

@@ -40,4 +40,21 @@ describe("tile readers", () => {
       new Uint8Array([1, 2])
     );
   });
+
+  it("forwards caller signals to fetch and PMTiles", async () => {
+    const signal = new AbortController().signal;
+    const fetch = vi
+      .fn<typeof globalThis.fetch>()
+      .mockResolvedValue(new Response(null, { status: 204 }));
+    const getZxy = vi.fn().mockResolvedValue(undefined);
+    await xyzTileReader({
+      urlTemplate: "https://example.test/{z}/{x}/{y}",
+      fetch,
+    })(1, 0, 0, signal);
+    await pmtilesTileReader({ getZxy })(1, 0, 0, signal);
+    expect(fetch).toHaveBeenCalledWith("https://example.test/1/0/0", {
+      signal,
+    });
+    expect(getZxy).toHaveBeenCalledWith(1, 0, 0, signal);
+  });
 });

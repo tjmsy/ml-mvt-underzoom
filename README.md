@@ -121,15 +121,25 @@ const fromXyz = xyzTileReader({
 });
 ```
 
-Both return a `TileReader`: `(z, x, y) => Promise<ArrayBuffer | null>`.
+Both accept an optional fourth `AbortSignal` argument. The built-in readers
+forward it to `getZxy` or `fetch`. `buildUnderzoomMvt` supplies a signal to
+cancel active reads when the build is aborted or a child read fails.
+Existing three-argument readers remain compatible.
 
 The XYZ reader treats HTTP 404 and 204 as missing tiles. Other unsuccessful
 responses reject so that transient server errors can be retried.
 
+Use one `sharedTileReader(readTile)` instance across builds to share pending
+reads of the same coordinates. Aborting one caller ends its wait. The last
+caller to abort also cancels the upstream read. The wrapper releases each
+entry when the read settles. Treat returned bytes as read-only when using
+the wrapper directly. `buildUnderzoomMvt` returns independently owned bytes.
+
 Wrap a reader with `cachedTileReader(readTile, maxEntries)` to reuse requests
 and results. The default capacity is 256 entries. The cache evicts the least
 recently used entry when full and removes rejected requests so they can be
-retried. Pending requests also count toward the capacity.
+retried. Pending requests also count toward the capacity. This cache owns
+its reads, so caller cancellation leaves an upstream read running.
 
 ### MapLibre protocol
 
@@ -158,6 +168,7 @@ const scheme = registerMvtUnderzoomProtocol(maplibregl, {
 | `pmtilesTileReader`                        | `TileReader` from a PMTiles `getZxy` instance                  |
 | `xyzTileReader`                            | `TileReader` from an HTTP `{z}/{x}/{y}` template               |
 | `cachedTileReader`                         | In-memory `TileReader` cache wrapper                           |
+| `sharedTileReader`                         | Share pending reads with independent caller cancellation       |
 | `registerMvtUnderzoomProtocol`             | Register a MapLibre custom tile protocol                       |
 | `mvtUnderzoomTilesUrl`                     | URL template for vector source `tiles` array                   |
 | `childTilesForParent`, `tileToBbox`        | Tile math helpers                                              |

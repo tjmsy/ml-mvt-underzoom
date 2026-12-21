@@ -10,6 +10,7 @@ export {
   pmtilesTileReader,
   xyzTileReader,
   cachedTileReader,
+  sharedTileReader,
 } from "./readers/index.js";
 export {
   mvtUnderzoomTilesUrl,

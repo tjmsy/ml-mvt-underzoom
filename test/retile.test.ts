@@ -104,33 +104,44 @@ describe("buildUnderzoomMvt", () => {
   });
 
   it("fails promptly if a later prefetched read fails", async () => {
+    let pendingSignal: AbortSignal | undefined;
     const result = buildUnderzoomMvt({
       z: 1,
       x: 0,
       y: 0,
       sourceZoom: 2,
       maxConcurrentReads: 2,
-      readTile: async (_z, _x, y) => {
-        if (y === 0) return new Promise<null>(() => {});
+      readTile: async (_z, _x, y, signal) => {
+        if (y === 0) {
+          pendingSignal = signal;
+          return new Promise<null>(() => {});
+        }
         throw new Error("read failed");
       },
     });
     await expect(result).rejects.toThrow("read failed");
+    expect(pendingSignal?.aborted).toBe(true);
   });
 
   it("aborts without waiting for an unresponsive reader", async () => {
     for (const sourceZoom of [1, 2]) {
       const controller = new AbortController();
+      const pendingSignals: Array<AbortSignal | undefined> = [];
       const result = buildUnderzoomMvt({
         z: 1,
         x: 0,
         y: 0,
         sourceZoom,
         signal: controller.signal,
-        readTile: async () => new Promise<null>(() => {}),
+        readTile: async (_z, _x, _y, signal) => {
+          pendingSignals.push(signal);
+          return new Promise<null>(() => {});
+        },
       });
       controller.abort();
       await expect(result).rejects.toMatchObject({ name: "AbortError" });
+      expect(pendingSignals).toHaveLength(sourceZoom === 1 ? 1 : 4);
+      for (const signal of pendingSignals) expect(signal?.aborted).toBe(true);
     }
   });
 
