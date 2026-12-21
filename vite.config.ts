@@ -2,10 +2,10 @@
 import path from "node:path";
 
 export default defineConfig({
-  root: path.resolve(__dirname, "demo"),
+  root: path.resolve(import.meta.dirname, "demo"),
   resolve: {
     alias: {
-      "ml-mvt-underzoom": path.resolve(__dirname, "src/index.ts"),
+      "ml-mvt-underzoom": path.resolve(import.meta.dirname, "src/index.ts"),
     },
   },
   server: {
